@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Sled Dash</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#6ec1f0;touch-action:none;user-select:none;-webkit-user-select:none}
+canvas{display:block;width:100%;height:100%}
+</style></head><body><canvas id="c"></canvas>
+<script>
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+let S=1;
+function resize(){const d=devicePixelRatio||1;cv.width=innerWidth*d;cv.height=innerHeight*d;S=Math.min(cv.height/600,cv.width/700)}
+addEventListener('resize',resize);resize();
+cv.addEventListener('contextmenu',e=>e.preventDefault());
+
+// ---- terrain: downhill slope + hills (hills become jumps at speed) ----
+const G=1500;
+const h=x=>x*.2+60*Math.sin(x/260)+35*Math.sin(x/97+1)+25*Math.sin(x/530);
+const dh=x=>.2+60/260*Math.cos(x/260)+35/97*Math.cos(x/97+1)+25/530*Math.cos(x/530);
+
+// ---- save data ----
+let save={coins:0,power:0,grip:0,best:0};
+try{Object.assign(save,JSON.parse(localStorage.getItem('sleddash')||'{}'))}catch(e){}
+const persist=()=>{try{localStorage.setItem('sleddash',JSON.stringify(save))}catch(e){}};
+const cost=l=>20+30*l;
+
+let seed=1;const rnd=()=>(seed=seed*16807%2147483647)/2147483647;
+let st,sl,objs,genX,cam,coinsRun,tuck=false,drag=null,msg='',btns=[];
+
+function reset(){
+  sl={x:0,y:h(0),vx:0,vy:0,s:0,air:false,ang:Math.atan(dh(0)),still:0};
+  objs=[];genX=400;seed=(Date.now()%100000)+1;coinsRun=0;cam=null;tuck=false;drag=null;
+  gen();st='aim';
+}
+function gen(){
+  while(genX<sl.x+1800){
+    const r=rnd(),x=genX;
+    if(r<.3)objs.push({t:'tree',x});
+    else if(r<.55)for(let i=0;i<5;i++)objs.push({t:'coin',x:x+i*40,hy:70+Math.sin(i/4*Math.PI)*40});
+    else if(r<.67)objs.push({t:'pad',x});
+    genX+=150+rnd()*150;
+  }
+}
+
+// ---- launch (pull back and release) ----
+const kPow=()=>7+.6*save.power;
+function dragVec(){
+  let dx=drag.cx-drag.x,dy=drag.cy-drag.y;const l=Math.hypot(dx,dy);
+  if(l>140){dx*=140/l;dy*=140/l}
+  return{dx,dy,l:Math.min(l,140)};
+}
+function launch(){
+  const v=dragVec();if(v.l<25)return;
+  sl.vx=Math.max(150,-v.dx*kPow());sl.vy=-v.dy*kPow();sl.air=true;sl.y-=4;st='run';
+}
+
+// ---- physics ----
+function step(dt){
+  if(st!=='run')return;
+  const p=sl;
+  if(p.air){
+    p.vy+=G*(tuck?1.7:1)*dt;p.x+=p.vx*dt;p.y+=p.vy*dt;
+    p.ang+=(Math.atan2(p.vy,p.vx)-p.ang)*Math.min(1,dt*5);
+    if(p.y>=h(p.x)){
+      const a=Math.atan(dh(p.x));
+      p.s=Math.max(0,p.vx*Math.cos(a)+p.vy*Math.sin(a));p.y=h(p.x);p.air=false;p.ang=a;
+    }
+  }else{
+    const a=Math.atan(dh(p.x)),f=(260-12*save.grip)*(tuck?.5:1);
+    p.s=Math.max(0,p.s+(G*Math.sin(a)-f-.25*p.s)*dt);
+    const nx=p.x+p.s*Math.cos(a)*dt,a2=Math.atan(dh(nx));
+    p.x=nx;p.y=h(nx);p.ang=a2;
+    if(p.s>150&&p.s*(a-a2)/dt>G*Math.cos(a2)){p.air=true;p.vx=p.s*Math.cos(a);p.vy=p.s*Math.sin(a)}
+    p.still=p.s<30?p.still+dt:0;
+    if(p.still>.8)return end();
+  }
+  for(const o of objs){
+    if(o.dead)continue;
+    const dx=Math.abs(o.x-p.x);if(dx>40)continue;
+    const gy=h(o.x);
+    if(o.t==='tree'){if(dx<20&&gy-p.y<34){o.dead=true;p.s*=.5;p.vx*=.5}}
+    else if(o.t==='coin'){if(dx<28&&Math.abs(gy-o.hy-(p.y-12))<30){o.dead=true;coinsRun++}}
+    else if(!p.air&&dx<32){o.dead=true;p.s+=380}
+  }
+  gen();
+  if(objs.length>150)objs=objs.filter(o=>!o.dead&&o.x>p.x-700);
+}
+function end(){
+  const m=Math.floor(sl.x/10),gain=coinsRun*5+Math.floor(m/20);
+  save.coins+=gain;save.best=Math.max(save.best,m);persist();
+  msg=m+' m  +'+gain+' coins';st='menu';
+}
+
+// ---- input ----
+const P=e=>({x:e.clientX*cv.width/innerWidth/S,y:e.clientY*cv.height/innerHeight/S});
+cv.addEventListener('pointerdown',e=>{
+  const q=P(e);
+  if(st==='menu'){for(const b of btns)if(q.x>b.x&&q.x<b.x+b.w&&q.y>b.y&&q.y<b.y+b.hh){b.fn();break}}
+  else if(st==='aim')drag={x:q.x,y:q.y,cx:q.x,cy:q.y};
+  else tuck=true;
+});
+cv.addEventListener('pointermove',e=>{if(drag){const q=P(e);drag.cx=q.x;drag.cy=q.y}});
+addEventListener('pointerup',()=>{tuck=false;if(drag){launch();drag=null}});
+
+// ---- drawing helpers ----
+function text(t,x,y,sz,col,al){
+  ctx.font='bold '+sz+'px system-ui,sans-serif';ctx.fillStyle=col||'#fff';ctx.textAlign=al||'center';
+  ctx.shadowColor='rgba(0,0,0,.4)';ctx.shadowBlur=5;ctx.fillText(t,x,y);ctx.shadowBlur=0;
+}
+function rr(x,y,w,hh,r,fill){ctx.beginPath();ctx.roundRect(x,y,w,hh,r);ctx.fillStyle=fill;ctx.fill()}
+function button(x,y,w,hh,label,fill,fn){rr(x,y,w,hh,14,fill);text(label,x+w/2,y+hh/2+8,22);btns.push({x,y,w,hh,fn})}
+function upg(x,y,name,k){
+  const l=save[k],max=l>=10,c=cost(l);
+  button(x,y,400,48,max?name+' MAX':name+' Lv '+l+' > '+(l+1)+'  ('+c+' coins)',
+    !max&&save.coins>=c?'#e8892b':'#6b7a8c',()=>{if(!max&&save.coins>=c){save.coins-=c;save[k]++;persist()}});
+}
+function drawSled(){
+  const p=sl,tk=tuck&&st==='run';
+  ctx.save();ctx.translate(p.x,p.y);ctx.rotate(p.ang);
+  rr(-30,-4,60,5,3,'#555');rr(-26,-14,52,11,5,'#e23b3b');
+  ctx.translate(0,-18+(tk?8:0));ctx.scale(1,tk?.8:1);
+  ctx.fillStyle='#1d2433';ctx.beginPath();ctx.ellipse(0,-6,12,15,0,0,7);ctx.fill();
+  ctx.fillStyle='#fff';ctx.beginPath();ctx.ellipse(3,-4,7,10,0,0,7);ctx.fill();
+  ctx.fillStyle='#ff9d2e';ctx.beginPath();ctx.moveTo(8,-12);ctx.lineTo(18,-9);ctx.lineTo(8,-7);ctx.fill();
+  ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(6,-15,3,0,7);ctx.fill();
+  ctx.fillStyle='#000';ctx.beginPath();ctx.arc(7,-15,1.4,0,7);ctx.fill();
+  ctx.fillStyle='#e23b3b';ctx.beginPath();ctx.arc(0,-17,10,Math.PI,0);ctx.fill();
+  ctx.restore();
+}
+
+function draw(){
+  const VW=cv.width/S,VH=cv.height/S;
+  ctx.setTransform(S,0,0,S,0,0);
+  const g=ctx.createLinearGradient(0,0,0,VH);g.addColorStop(0,'#6ec1f0');g.addColorStop(1,'#b5e2f8');
+  ctx.fillStyle=g;ctx.fillRect(0,0,VW,VH);
+  const tx=sl.x-VW*.3,ty=sl.y-VH*.55;
+  if(!cam)cam={x:tx,y:ty};
+  cam.x+=(tx-cam.x)*.15;cam.y+=(ty-cam.y)*.1;
+
+  ctx.fillStyle='rgba(255,255,255,.35)';ctx.beginPath();ctx.moveTo(0,VH);
+  for(let x=0;x<=VW+20;x+=20)ctx.lineTo(x,VH*.6-Math.abs(Math.sin((x+cam.x*.1)/170))*120);
+  ctx.lineTo(VW,VH);ctx.fill();
+
+  ctx.save();ctx.translate(-cam.x,-cam.y);
+  const x0=Math.floor(cam.x/20)*20-20,x1=cam.x+VW+40;
+  ctx.beginPath();ctx.moveTo(x0,h(x0));
+  for(let x=x0;x<=x1;x+=20)ctx.lineTo(x,h(x));
+  ctx.lineTo(x1,cam.y+VH+50);ctx.lineTo(x0,cam.y+VH+50);ctx.closePath();
+  ctx.fillStyle='#f6fbff';ctx.fill();ctx.strokeStyle='#8cc4e8';ctx.lineWidth=4;ctx.stroke();
+
+  for(const o of objs){
+    if(o.dead||o.x<cam.x-60||o.x>x1)continue;
+    const gy=h(o.x);
+    if(o.t==='tree'){
+      ctx.fillStyle='#5b3a1e';ctx.fillRect(o.x-4,gy-10,8,12);ctx.fillStyle='#1f7a4a';
+      for(let i=0;i<3;i++){const w=26-i*6,y=gy-10-i*16;ctx.beginPath();ctx.moveTo(o.x-w,y);ctx.lineTo(o.x+w,y);ctx.lineTo(o.x,y-24);ctx.fill()}
+    }else if(o.t==='coin'){
+      ctx.fillStyle='#ffd84d';ctx.strokeStyle='#c99a00';ctx.lineWidth=3;
+      ctx.beginPath();ctx.arc(o.x,gy-o.hy,9,0,7);ctx.fill();ctx.stroke();
+    }else{
+      ctx.save();ctx.translate(o.x,gy);ctx.rotate(Math.atan(dh(o.x)));
+      rr(-30,-4,60,7,3,'#35e0ff');ctx.restore();
+    }
+  }
+  drawSled();
+  if(drag){
+    const v=dragVec(),k=kPow(),vx=Math.max(150,-v.dx*k),vy=-v.dy*k;
+    ctx.strokeStyle='#e23b3b';ctx.lineWidth=5;ctx.beginPath();
+    ctx.moveTo(sl.x,sl.y-14);ctx.lineTo(sl.x+v.dx,sl.y-14+v.dy);ctx.stroke();
+    ctx.fillStyle='#ffe14d';
+    for(let i=1;i<=14;i++){const t=i*.09;ctx.beginPath();ctx.arc(sl.x+vx*t,sl.y-14+vy*t+.5*G*t*t,4,0,7);ctx.fill()}
+  }
+  ctx.restore();
+
+  btns=[];
+  if(st==='run'||st==='aim'){
+    text(Math.floor(sl.x/10)+' m',VW/2,60,48);
+    text('Coins '+coinsRun,20,40,26,'#ffd84d','left');
+    if(st==='run')text('Hold to dive',VW/2,95,20,'rgba(255,255,255,.8)');
+    if(st==='aim'&&!drag)text('Drag back and release',VW/2,105,26);
+  }
+  if(st==='menu'){
+    const x=VW/2-230,y=VH/2-170;
+    rr(x,y,460,340,24,'rgba(20,50,90,.85)');
+    text('SLED DASH',VW/2,y+55,44);
+    text(msg||'Pull back, release, ride the hills.',VW/2,y+92,20,'#bfe6ff');
+    text('Coins '+save.coins+'   Best '+save.best+' m',VW/2,y+122,20,'#ffd84d');
+    button(x+30,y+145,400,60,'PLAY','#2bb673',reset);
+    upg(x+30,y+222,'Launch power','power');
+    upg(x+30,y+278,'Sled grip','grip');
+  }
+}
+
+reset();st='menu';
+let last=performance.now();
+(function loop(t){
+  const dt=Math.min(.033,(t-last)/1000);last=t;
+  step(dt/2);step(dt/2);draw();requestAnimationFrame(loop);
+})(last);
+</script></body></html>
